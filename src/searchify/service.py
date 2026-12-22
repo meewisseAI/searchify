@@ -14,7 +14,7 @@ from typing import List, Literal, Optional
 from fastapi import FastAPI, Response
 from pydantic import BaseModel, Field
 
-from .extract import read_pages_ex
+from .extract import read_pages_ex, render
 from .passages import passages as best_passages
 from .reasons import code_for, extract_header, search_header, status_for
 from .search import SearchBackendError, search_report
@@ -48,6 +48,7 @@ class ExtractRequest(BaseModel):
     budget: Optional[Literal["low", "normal", "high"]] = None
     cloud_fallback: Optional[bool] = None
     structured: bool = False
+    full_text: bool = False
 
 
 class PassagesRequest(SearchRequest):
@@ -60,7 +61,7 @@ class PassagesRequest(SearchRequest):
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    return {"status": "ok", **({"browser": "missing"} if render.browser_missing() else {})}
 
 
 STATUS_HEADER = "X-Searchify-Status"  # fixed codes only, never exception text
@@ -97,9 +98,13 @@ def extract_endpoint(req: ExtractRequest, response: Response) -> dict:
     X-Searchify-Status repeats the reason counts. ``max_stage`` (plain, tls, browser,
     stealth), ``budget`` (low, normal, high) and ``cloud_fallback`` limit the load of
     this request; a trimmed page carries ``truncated: true``. The raw ``structured``
-    block comes only with ``structured: true``."""
+    block comes only with ``structured: true``, the text of the whole page (menu and
+    footer included) as ``full_text`` only with ``full_text: true``.
+    ``status.browser: "missing"`` says that a page came back failed or thin while no
+    browser could be started."""
     limits = req.model_dump(include={"max_stage", "budget", "cloud_fallback"}, exclude_none=True)
-    docs, failed, thin = read_pages_ex(req.urls, req.fmt, structured=req.structured, **limits)
+    docs, failed, thin = read_pages_ex(req.urls, req.fmt, structured=req.structured,
+                                       full_text=req.full_text, **limits)
     body = {
         "results": docs,
         "failed": [
@@ -110,6 +115,8 @@ def extract_endpoint(req: ExtractRequest, response: Response) -> dict:
     }
     if failed or thin:
         status = status_for(len(docs), failed, thin.values())
+        if render.browser_missing():
+            status["browser"] = "missing"
         body["status"] = status
         header = extract_header(status["reasons"])
         if header:

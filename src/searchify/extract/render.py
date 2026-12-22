@@ -14,8 +14,9 @@ bleibt unberuehrt. Zwei Stufen, die zweite nur, wenn die erste scheitert:
   durch, festgenagelt auf die gepruefte IP (kein DNS-Rebinding), und reicht die
   verschluesselten Bytes unveraendert weiter. Kein eigener Browserstart.
 
-Braucht das optionale Paket `playwright` und dessen Chromium
-(`.venv/bin/python -m playwright install chromium-headless-shell`); fehlt beides oder
+Braucht das optionale Paket `playwright` und einen Browser: dessen eigenen Chromium
+(`.venv/bin/python -m playwright install chromium-headless-shell`) oder, wenn der in
+dieser Version fehlt, das installierte Google Chrome (siehe _launch). Fehlt beides oder
 steht READER_RENDER=0, ist die Funktion aus. RENDER_DIRECT=0 schaltet nur Stufe 3 ab.
 
 Sicherheit (SSRF, gleiche Regeln wie app/extract._public_ips: nur is_global):
@@ -36,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import logging
 import os
 import re
 import threading
@@ -48,6 +50,7 @@ from . import netlimits
 
 SLOTS = max(1, int(os.environ.get("RENDER_SLOTS", "3")))  # Stufe 2 gleichzeitig (ein Browser)
 DIRECT_SLOTS = max(1, int(os.environ.get("RENDER_DIRECT_SLOTS", "2")))  # Stufe 3 gleichzeitig
+CHROME_IDLE_CLOSE_S = 15.0  # macOS sees it as the user's Chrome: a link clicked while theirs is closed may go to it
 IDLE_CLOSE_S = 300.0  # geteilten Browser nach so viel Leerlauf schliessen (RAM)
 _SEM = threading.Semaphore(SLOTS)
 _DIRECT_SEM = threading.Semaphore(DIRECT_SLOTS)
@@ -142,6 +145,41 @@ async def _proxy(route) -> None:
 # ---------------------------------------------------------------- Browser-Thread
 
 
+_log = logging.getLogger("uvicorn.error")
+_missing = False  # the last start found no browser at all
+_chrome = False  # the running browser is the installed Google Chrome
+
+
+def browser_missing() -> bool:
+    return _missing
+
+
+async def _launch(pw):
+    """Playwright's own Chromium, else the installed Google Chrome. Every Playwright
+    version wants its own Chromium build and removes builds no project uses any more, so
+    another project's update can take ours away; Chrome keeps itself up to date."""
+    global _missing, _chrome
+    options = {"headless": True, "proxy": _DEAD_PROXY, "args": _ARGS}
+    try:
+        browser = await pw.chromium.launch(**options)
+        _chrome = False
+    except Exception as own:  # noqa: BLE001
+        if "Executable doesn't exist" not in str(own):
+            raise
+        try:
+            browser = await pw.chromium.launch(channel="chrome", **options)
+            _chrome = True
+        except Exception as chrome:  # noqa: BLE001
+            if not _missing:
+                _log.warning("No browser: neither Playwright's Chromium nor Google Chrome starts (%s). "
+                             "Pages that need one fail or come back almost empty.",
+                             (str(chrome).splitlines() or ["?"])[0])
+            _missing = True
+            raise
+    _missing = False
+    return browser
+
+
 class _Engine:
     """Ein Hintergrund-Thread mit eigener asyncio-Schleife, darin Playwright und der
     geteilte Chromium. Playwright-Objekte gehoeren diesem Thread; die Lese-Threads
@@ -199,7 +237,7 @@ class _Engine:
         async with self._launch_lock:
             if self.browser is None or not self.browser.is_connected():
                 pw = await self.playwright()
-                self.browser = await pw.chromium.launch(headless=True, proxy=_DEAD_PROXY, args=_ARGS)
+                self.browser = await _launch(pw)
         return self.browser
 
     async def egress_port(self) -> int:
@@ -212,9 +250,9 @@ class _Engine:
 
     async def _idle_closer(self) -> None:
         while True:
-            await asyncio.sleep(30)
+            await asyncio.sleep(5)
             if (self.browser is not None and self.active == 0
-                    and time.monotonic() - self.last_used > IDLE_CLOSE_S):
+                    and time.monotonic() - self.last_used > (CHROME_IDLE_CLOSE_S if _chrome else IDLE_CLOSE_S)):
                 browser, self.browser = self.browser, None
                 try:
                     await browser.close()

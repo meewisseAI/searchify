@@ -312,7 +312,7 @@ _CLIENT: Optional[httpx.Client] = None
 _POOL: Optional[ThreadPoolExecutor] = None
 
 
-_SIZED_FIELDS = ("content", "title", "author", "description")
+_SIZED_FIELDS = ("content", "full_text", "title", "author", "description")
 
 
 class PageCache:

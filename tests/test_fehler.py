@@ -127,7 +127,7 @@ def test_thin_page_counts_as_read_but_thin_without_touching_the_document(monkeyp
     cached = cache.get(f"reader-text|{url}")
     # no extra key landed in the shared entry: exactly the document keys of the reader
     assert set(cached) == {"url", "title", "published", "author", "description", "content",
-                           "links", "stage"}
+                           "links", "stage", "full_text"}
 
     report = extract_report([url], "text")
     assert report["status"] == {"read": 1, "failed": 0, "thin": 1, "reasons": {"challenge": 1}}

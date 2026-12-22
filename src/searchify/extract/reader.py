@@ -19,6 +19,7 @@ import re
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
+from .fulltext import full_text as page_full_text
 from . import htmltext as extract_mod
 from . import pages as pages_mod
 from . import pdf as pdf_mod
@@ -473,6 +474,10 @@ def reader_document(html: str, url: str = "", fmt: str = "markdown") -> Dict:
     except Exception:  # noqa: BLE001
         tree = None
     try:
+        whole = page_full_text(tree)  # first: later steps may change the tree
+    except Exception:  # noqa: BLE001 - an extra
+        whole = ""
+    try:
         content = reader_content(html, url, fmt)
     except Exception:  # noqa: BLE001
         content = extract_mod.extract_main_text(html, url)
@@ -504,6 +509,8 @@ def reader_document(html: str, url: str = "", fmt: str = "markdown") -> Dict:
     doc["stage"] = "static"  # which rung of the ladder produced the page
     if structured["json_ld"] or structured["meta"]:  # leere Seiten bleiben so klein wie vorher
         doc["structured"] = structured
+    if whole:
+        doc["full_text"] = whole
     try:
         from .structured import product_from_items  # noqa: PLC0415
 
@@ -532,7 +539,7 @@ def read_pages_ex(
     urls: List[str], fmt: str = "markdown", timeout: Optional[float] = None,
     progress: Optional[Callable[[int, int, int, Dict[str, int]], None]] = None,
     *, max_stage: Optional[str] = None, budget: Optional[str] = None,
-    cloud_fallback: Optional[bool] = None, structured: bool = False,
+    cloud_fallback: Optional[bool] = None, structured: bool = False, full_text: bool = False,
 ) -> Tuple[List[Dict], List[Dict], Dict[str, str]]:
     """Wie `read_pages`, plus ein Wörterbuch {url: grund} der gelieferten Seiten,
     die nur duennen Text haben ("gelesen, aber duenn": thin_content oder challenge).
@@ -544,7 +551,8 @@ def read_pages_ex(
     schaltet Tavily. Alles gilt unterhalb der Betreiber-Obergrenze SEARCHIFY_MAX_STAGE
     und unterhalb dessen, was Umgebung und Installation hergeben (siehe limits.py).
     Ohne Angaben bleibt alles wie bisher; der Cache haelt immer den vollen Text.
-    Das rohe `structured` (JSON-LD, og:/twitter:-Meta) liefert nur `structured=True`."""
+    Das rohe `structured` (JSON-LD, og:/twitter:-Meta) liefert nur `structured=True`,
+    den Text der ganzen Seite mit Menue und Fusszeile nur `full_text=True`."""
     fmt = "markdown" if fmt == "markdown" else "text"
     limits = limits_mod.resolve(max_stage, budget, cloud_fallback)
     scaled = limits.budget != limits_mod.DEFAULT_BUDGET
@@ -576,9 +584,9 @@ def read_pages_ex(
         docs, failed = _tavily_failed(docs, failed, fmt, urls, deadline, limits=limits)
     if limits.max_chars:
         docs = [_trimmed(d, limits.max_chars) for d in docs]  # a copy: the cache keeps the full text
-    if not structured:  # Kopie ohne den Schluessel, das gecachte Objekt bleibt wie es ist
-        docs = [{k: v for k, v in d.items() if k != "structured"} if "structured" in d else d
-                for d in docs]
+    # Kopie ohne die nicht verlangten Schluessel, das gecachte Objekt bleibt wie es ist
+    drop = {k for k, wanted in (("structured", structured), ("full_text", full_text)) if not wanted}
+    docs = [{k: v for k, v in d.items() if k not in drop} if drop & d.keys() else d for d in docs]
     return docs, failed, thin_map
 
 
