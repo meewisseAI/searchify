@@ -24,6 +24,7 @@ def full_text(tree, max_chars: int = MAX_CHARS) -> str:
     from lxml import etree  # noqa: PLC0415
 
     parts: list = []
+    size = 0  # text so far: a caller that wants little does not pay for the whole page
     skipping = None  # the element whose content is being left out
     for event, node in etree.iterwalk(tree, events=("start", "end", "comment", "pi")):
         tag = node.tag if isinstance(node.tag, str) else None
@@ -35,7 +36,10 @@ def full_text(tree, max_chars: int = MAX_CHARS) -> str:
                 continue
             if tag not in _INLINE:
                 parts.append("\t" if tag in ("td", "th") else "\n")
+            if size > 2 * max_chars:
+                break
             if node.text:
+                size += len(node.text.strip())
                 parts.append(" ".join(f"_{node.text}_".split())[1:-1])
             continue
         if skipping is node:
@@ -49,6 +53,7 @@ def full_text(tree, max_chars: int = MAX_CHARS) -> str:
             if after is not None and after.tag in _APART:
                 parts.append(" ")
         if node.tail and node is not tree:
+            size += len(node.tail.strip())
             parts.append(" ".join(f"_{node.tail}_".split())[1:-1])
     lines = ("\t".join(" ".join(cell.split()) for cell in line.split("\t")).strip()
              for line in "".join(parts).split("\n"))

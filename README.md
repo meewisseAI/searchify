@@ -337,6 +337,21 @@ answer = requests.post(
 print(answer.json())   # the clean text for each address
 ```
 
+`POST /capture` uses one page like a visitor, for pages that show their list only after a search
+(shop finders and the like). It opens the page in the browser, refuses cookies, types each of
+`searches` (at most 8) into the place search, and returns what the page loaded:
+
+```bash
+curl -s http://localhost:8000/capture -H 'content-type: application/json' \
+  -d '{"url": "https://example.com/shops", "searches": ["1234 AB"], "country": "NL"}'
+```
+
+The answer holds `field` (the search field used), `searches` (those done), `responses` (the page's own
+background answers: `url`, `status`, `after`, `body` or `cards`) and `pages` (`after`, `html`, `cards`);
+`after` is the place typed before it, `cards` are repeated blocks with an address. `error` is a fixed
+code: `no_search_field`, `timeout`, `load_failed`, `HTTP 404`, `address_blocked`, `busy`,
+`browser_off`, `browser_missing`.
+
 `/extract` takes at most 50 addresses per request; a longer list is refused with status 422.
 It answers `{"results": [...], "failed": [...]}`. Each result has `url`, `title`,
 `published`, `author`, `description`, `content`, `links` and `stage`, plus `structured` only when

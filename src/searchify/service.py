@@ -15,6 +15,7 @@ from fastapi import FastAPI, Response
 from pydantic import BaseModel, Field
 
 from .extract import read_pages_ex, render
+from .extract.capture import capture
 from .passages import passages as best_passages
 from .reasons import code_for, extract_header, search_header, status_for
 from .search import SearchBackendError, search_report
@@ -49,6 +50,13 @@ class ExtractRequest(BaseModel):
     cloud_fallback: Optional[bool] = None
     structured: bool = False
     full_text: bool = False
+
+
+class CaptureRequest(BaseModel):
+    url: str
+    searches: List[str] = Field(default_factory=list, max_length=8)
+    country: str = Field("", max_length=2)
+    more: int = Field(5, ge=0, le=20)
 
 
 class PassagesRequest(SearchRequest):
@@ -122,6 +130,13 @@ def extract_endpoint(req: ExtractRequest, response: Response) -> dict:
         if header:
             response.headers[STATUS_HEADER] = header
     return body
+
+
+@app.post("/capture")
+def capture_endpoint(req: CaptureRequest) -> dict:
+    """Open the page in the browser as a visitor, type each of ``searches`` into its search
+    field, and return the data it loaded (see extract/capture.py). ``error`` holds a fixed code."""
+    return capture(req.url, req.searches, req.country, req.more)
 
 
 @app.post("/passages")
