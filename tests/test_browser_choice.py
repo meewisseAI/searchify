@@ -67,3 +67,35 @@ def test_the_service_says_the_browser_is_missing(monkeypatch):
     monkeypatch.setattr(render, "_missing", True)
     assert client.get("/health").json() == {"status": "ok", "browser": "missing"}
     assert client.post("/extract", json=ask).json()["status"]["browser"] == "missing"
+
+
+def test_health_starts_the_browser_only_when_asked(monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from searchify import service
+
+    asked = []
+    answer = {"starts": True}
+    monkeypatch.setattr(render, "browser_starts", lambda: asked.append(1) or answer["starts"])
+    client = TestClient(service.app)
+    assert client.get("/health").json() == {"status": "ok"} and not asked
+    assert client.get("/health?browser=1").json() == {"status": "ok", "browser": "ok"}
+    answer["starts"] = False
+    assert client.get("/health?browser=1").json() == {"status": "ok", "browser": "failed"}
+    monkeypatch.setattr(render, "_missing", True)
+    assert client.get("/health?browser=1").json() == {"status": "ok", "browser": "missing"}
+    answer["starts"] = None
+    assert client.get("/health?browser=1").json() == {"status": "ok", "browser": "off"}
+
+
+def test_browser_starts_is_none_when_switched_off_and_false_when_the_start_fails(monkeypatch):
+    monkeypatch.setenv("READER_RENDER", "0")
+    assert render.browser_starts() is None
+    monkeypatch.setattr(render, "enabled", lambda: True)
+
+    async def broken():
+        raise RuntimeError("crashed")
+
+    monkeypatch.setattr(render._ENGINE, "shared_browser", broken)
+    assert render.browser_starts(timeout=2) is False

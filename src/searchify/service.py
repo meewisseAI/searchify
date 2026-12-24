@@ -68,7 +68,16 @@ class PassagesRequest(SearchRequest):
 
 
 @app.get("/health")
-def health() -> dict:
+def health(browser: bool = False) -> dict:
+    """Is the service up. With ``?browser=1`` the browser is really started, and
+    ``browser`` says ``ok``, ``off`` (switched off or not installed), ``missing``
+    (no browser found) or ``failed`` (found, does not start). Without it, ``browser``
+    appears only as ``missing``, after a start that found none."""
+    if browser:
+        started = render.browser_starts()
+        state = "off" if started is None else "ok" if started else \
+            "missing" if render.browser_missing() else "failed"
+        return {"status": "ok", "browser": state}
     return {"status": "ok", **({"browser": "missing"} if render.browser_missing() else {})}
 
 

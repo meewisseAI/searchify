@@ -261,6 +261,19 @@ class _Engine:
 
 
 _ENGINE = _Engine()
+BROWSER_CHECK_S = 10.0
+
+
+def browser_starts(timeout: float = BROWSER_CHECK_S) -> Optional[bool]:
+    """Start the shared browser now, or find it running. True or False; None when
+    reading with a browser is switched off or not installed. It closes again when idle."""
+    if not enabled():
+        return None
+
+    async def check() -> bool:
+        return (await _ENGINE.shared_browser()).is_connected()
+
+    return bool(_ENGINE.run(check, timeout))
 
 
 def _ms(deadline: float) -> int:

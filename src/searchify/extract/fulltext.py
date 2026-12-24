@@ -7,6 +7,8 @@ right for reading and wrong for facts. Contact details usually sit in the footer
 
 from __future__ import annotations
 
+import re
+
 MAX_CHARS = 200_000
 _SKIP = {"script", "style", "noscript", "template", "svg", "head", "iframe", "object"}
 _INLINE = {"a", "abbr", "acronym", "b", "bdi", "bdo", "big", "cite", "code", "data", "del", "dfn", "em",
@@ -16,6 +18,20 @@ _INLINE = {"a", "abbr", "acronym", "b", "bdi", "bdo", "big", "cite", "code", "da
 
 # two of these side by side without a space are usually two things, not one word
 _APART = {"a", "span", "label"}
+
+
+_EMAIL = re.compile(r"[^@\s<>\"']+@[^@\s<>\"']+\.[^@\s<>\"']+")
+
+
+def hidden_email(code: str) -> str:
+    """The address behind Cloudflare's "[email protected]": the first byte is the key,
+    every further byte is one character xor that key. "" when it is not an address."""
+    try:
+        raw = bytes.fromhex(code.strip())
+        out = bytes(b ^ raw[0] for b in raw[1:]).decode("utf-8")
+    except (ValueError, IndexError):
+        return ""
+    return out if len(out) <= 254 and _EMAIL.fullmatch(out) else ""
 
 
 def full_text(tree, max_chars: int = MAX_CHARS) -> str:
@@ -38,6 +54,12 @@ def full_text(tree, max_chars: int = MAX_CHARS) -> str:
                 parts.append("\t" if tag in ("td", "th") else "\n")
             if size > 2 * max_chars:
                 break
+            email = hidden_email(node.get("data-cfemail") or "") if tag else ""
+            if email:  # the address itself, in place of the "[email protected]" inside
+                size += len(email)
+                parts.append(email)
+                skipping = node
+                continue
             if node.text:
                 size += len(node.text.strip())
                 parts.append(" ".join(f"_{node.text}_".split())[1:-1])
