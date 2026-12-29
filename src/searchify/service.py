@@ -14,7 +14,7 @@ from typing import List, Literal, Optional
 from fastapi import FastAPI, Response
 from pydantic import BaseModel, Field
 
-from .extract import read_pages_ex, render
+from .extract import read_pages_ex, render, sections
 from .extract.capture import capture
 from .passages import passages as best_passages
 from .reasons import code_for, extract_header, search_header, status_for
@@ -50,6 +50,10 @@ class ExtractRequest(BaseModel):
     cloud_fallback: Optional[bool] = None
     structured: bool = False
     full_text: bool = False
+    # Words looked for on the page: a page longer than max_chars comes back as the parts
+    # that hold one of them (extract/sections.py). Without `find` nothing changes.
+    find: Optional[List[str]] = Field(None, max_length=sections.MAX_WORDS)
+    max_chars: int = Field(sections.DEFAULT_MAX_CHARS, ge=1000, le=200_000)
 
 
 class CaptureRequest(BaseModel):
@@ -118,10 +122,15 @@ def extract_endpoint(req: ExtractRequest, response: Response) -> dict:
     block comes only with ``structured: true``, the text of the whole page (menu and
     footer included) as ``full_text`` only with ``full_text: true``.
     ``status.browser: "missing"`` says that a page came back failed or thin while no
-    browser could be started."""
+    browser could be started. With ``find`` (words looked for) a page longer than
+    ``max_chars`` comes back as the parts that hold a word, gaps marked in the text,
+    with ``partial: true``; ``found`` says how often each word was met and outlines
+    the page. A page that fits comes back whole."""
     limits = req.model_dump(include={"max_stage", "budget", "cloud_fallback"}, exclude_none=True)
     docs, failed, thin = read_pages_ex(req.urls, req.fmt, structured=req.structured,
                                        full_text=req.full_text, **limits)
+    if req.find:
+        docs = [sections.focus(d, req.find, req.max_chars) for d in docs]
     body = {
         "results": docs,
         "failed": [
