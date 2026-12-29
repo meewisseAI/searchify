@@ -254,8 +254,16 @@ class _Engine:
             if (self.browser is not None and self.active == 0
                     and time.monotonic() - self.last_used > (CHROME_IDLE_CLOSE_S if _chrome else IDLE_CLOSE_S)):
                 browser, self.browser = self.browser, None
+                # Playwright's own control process (node, about 100 MB) goes with the
+                # browser; the next render starts both again.
+                pw, self.pw = self.pw, None
                 try:
                     await browser.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    if pw is not None:
+                        await pw.stop()
                 except Exception:  # noqa: BLE001
                     pass
 

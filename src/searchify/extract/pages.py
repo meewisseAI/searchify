@@ -8,7 +8,7 @@ with a reason instead of failing the whole request.
 
 from __future__ import annotations
 
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from concurrent.futures import TimeoutError as FuturesTimeout
 from concurrent.futures import wait
@@ -56,15 +56,11 @@ def _read_one(
         return doc, err
     if not html:
         return None, extract_mod.fetch_failure() or "page could not be loaded"
-    pool: Optional[ProcessPoolExecutor] = None
     try:
-        pool = extract_mod._extract_pool()
-        doc = pool.submit(extractor, html, url, fmt).result(timeout=15)
+        doc = extract_mod.in_helper(extractor, html, url, fmt, timeout=15)
     except FuturesTimeout:
         return None, "Extraktion zu langsam"
-    except BrokenProcessPool:  # Worker abgestuerzt: diese Seite im Thread, Pool neu anlegen
-        if pool is not None:
-            extract_mod.discard_extract_pool(pool)
+    except BrokenProcessPool:  # Worker abgestuerzt: diese Seite im Thread, Pool ist verworfen
         doc = extractor(html, url, fmt)
     except RuntimeError:  # geschlossener Pool (Herunterfahren): im Thread
         doc = extractor(html, url, fmt)

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import re
 import time
+from concurrent.futures import TimeoutError as FuturesTimeout
+from concurrent.futures.process import BrokenProcessPool
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .fulltext import full_text as page_full_text
@@ -678,6 +680,20 @@ def _thin_code(content: str) -> str:
     return "challenge" if n < 300 and _CHALLENGE_RE.search(content or "") else "thin_content"
 
 
+def _rendered_document(html: str, url: str, fmt: str) -> Optional[Dict]:
+    """The document of a page the browser rendered. Read in a helper process, like a
+    page loaded without a browser, and cut to the same size: a rendered page has no
+    size limit of its own, and one of 13 MB, read inside the service process, took
+    1.1 GB there that the process then kept (measured 29.12.2026)."""
+    html = html[:READER_MAX_BYTES]
+    try:
+        return extract_mod.in_helper(reader_document, html, url, fmt, timeout=15)
+    except FuturesTimeout:
+        return None
+    except (BrokenProcessPool, RuntimeError):  # helper died or pool closed: here, as before
+        return reader_document(html, url, fmt)
+
+
 def _render_failed(
     docs: List[Dict], failed: List[Dict], fmt: str, urls: List[str],
     deadline: Optional[float] = None, thin: Optional[Dict[str, str]] = None,
@@ -714,7 +730,7 @@ def _render_failed(
             still.append(fail)
 
     def good(html: Optional[str], url: str, stage: str) -> Optional[Dict]:
-        doc = reader_document(html, url, fmt) if html else None
+        doc = _rendered_document(html, url, fmt) if html else None
         if doc and not _poor(doc.get("content") or ""):
             doc["stage"] = stage
             return doc

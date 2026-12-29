@@ -57,6 +57,8 @@ def get_settings() -> Settings:
         fetch_budget_ms=_get_int("FETCH_BUDGET_MS", 500),
         page_cache_size=_get_int("PAGE_CACHE_SIZE", 5000),
         page_cache_ttl_s=_get_int("PAGE_CACHE_TTL_S", 6 * 3600),
-        doc_cache_max_mb=_get_int("DOC_CACHE_MAX_MB", 400),
+        # real, compressed megabytes since 29.12.2026. 100 holds about as many pages as the
+        # old 400 did, which counted characters of documents that took 2.7 times as much.
+        doc_cache_max_mb=_get_int("DOC_CACHE_MAX_MB", 100),
     )
 # Stand: 24.10.2026

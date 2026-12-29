@@ -16,10 +16,13 @@ import json
 import logging
 import multiprocessing
 import os
+import pickle
 import re
 import socket
+import sys
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -323,8 +326,15 @@ class PageCache:
     den Volltext dann sofort. Das ist der kleine, lokale Ersatz fuer einen Index.
     """
 
-    def __init__(self, max_items: int, ttl_s: int, max_bytes: Optional[int] = None) -> None:
+    def __init__(self, max_items: int, ttl_s: int, max_bytes: Optional[int] = None,
+                 packed: bool = False) -> None:
+        """`packed`: keep every value compressed and hand out a fresh copy on each get.
+        Measured 29.12.2026 on 39 real pages: the documents took 41 MB as Python objects
+        (2.7 times what _size counts, so the 400 MB limit allowed about 1.1 GB) and 5 MB
+        compressed, for 2.4 ms per put and 0.6 ms per get. `max_bytes` then counts the
+        compressed bytes, which is the memory really held."""
         self.max_items, self.ttl_s, self.max_bytes = max_items, ttl_s, max_bytes
+        self.packed = packed
         self._data: "OrderedDict[str, Tuple[float, object]]" = OrderedDict()
         self._sizes: Dict[str, int] = {}
         self._total = 0
@@ -362,12 +372,16 @@ class PageCache:
                 self._drop(url)
                 return None
             self._data.move_to_end(url)
-            return text
+        return pickle.loads(zlib.decompress(text)) if self.packed else text  # not under the lock
 
     def put(self, url: str, text: str) -> None:
         if self.ttl_s <= 0:
             return
-        size = self._size(text)  # json.dumps of structured blocks: not under the lock
+        if self.packed:
+            text = zlib.compress(pickle.dumps(text, protocol=pickle.HIGHEST_PROTOCOL), 1)
+            size = len(text)
+        else:
+            size = self._size(text)  # json.dumps of structured blocks: not under the lock
         with self._lock:
             self._drop(url)
             self._data[url] = (time.monotonic(), text)
@@ -738,6 +752,37 @@ def _fetch_live(url: str, timeout: float, limit: int, settings) -> Optional[str]
 
 
 _EXTRACT_POOL: Optional[ProcessPoolExecutor] = None
+_HEAVY_NEXT: Optional[ProcessPoolExecutor] = None  # the helper waiting for the next large page
+
+# Memory (measured 29.12.2026, 16 GB Mac): a helper needs about 40 MB to start, up to
+# 375 MB while it reads a 4 MB page, and keeps about 200 MB of that for minutes. With 8
+# helpers all taking large pages the service stood at 2.4 GB. So: few helpers for normal
+# pages, one helper of its own for large pages (one at a time, a fresh one per page), and
+# all of them end after a quiet spell, which hands their memory back at once.
+EXTRACT_WORKERS_DEFAULT = 2
+HEAVY_CHARS = 1_000_000  # pages from this size go to the helper for large pages
+PAGES_PER_HELPER = 50  # normal pages one helper reads before a fresh one replaces it
+HEAVY_WAIT_S = 30.0  # longest wait for that helper; after it the page counts as too slow
+try:  # seconds without work after which the helpers end; 0 keeps them
+    EXTRACT_IDLE_CLOSE_S = float(os.environ.get("EXTRACT_IDLE_CLOSE_S") or 120)
+except ValueError:
+    EXTRACT_IDLE_CLOSE_S = 120.0
+_HEAVY_SLOT = threading.Semaphore(1)
+_USE_LOCK = threading.Lock()
+_ACTIVE = 0  # extractions running or about to be handed to a helper
+_LAST_USED = 0.0
+_IDLE_WATCH: Optional[threading.Thread] = None
+
+
+def _new_pool(workers: int, pages_per_helper: Optional[int] = None) -> ProcessPoolExecutor:
+    """With `pages_per_helper` each helper ends after that many pages and a new one
+    takes its place, so what larger pages made it take is handed back. Python before
+    3.12.3 keeps its helpers until the quiet spell."""
+    # spawn explizit: Linux nimmt sonst fork und erbt Threads/torch-Zustand.
+    options = {"max_tasks_per_child": pages_per_helper} \
+        if pages_per_helper and sys.version_info >= (3, 12, 3) else {}  # earlier ones could hang on it
+    return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+                               **options)
 
 
 def _extract_pool() -> ProcessPoolExecutor:
@@ -747,12 +792,129 @@ def _extract_pool() -> ProcessPoolExecutor:
     if _EXTRACT_POOL is None:
         with _INIT_LOCK:
             if _EXTRACT_POOL is None:
-                workers = get_settings().extract_workers or max(2, min(8, (os.cpu_count() or 4) - 1))
-                # spawn explizit: Linux nimmt sonst fork und erbt Threads/torch-Zustand.
-                _EXTRACT_POOL = ProcessPoolExecutor(
-                    max_workers=workers, mp_context=multiprocessing.get_context("spawn")
-                )
+                _EXTRACT_POOL = _new_pool(get_settings().extract_workers or EXTRACT_WORKERS_DEFAULT,
+                                          PAGES_PER_HELPER)
     return _EXTRACT_POOL
+
+
+def _ready() -> bool:
+    return True
+
+
+def _started_helper() -> ProcessPoolExecutor:
+    """A pool of one helper that is already starting (about 0.3 s, in the background)."""
+    pool = _new_pool(1)
+    pool.submit(_ready)
+    return pool
+
+
+def _take_heavy_helper() -> ProcessPoolExecutor:
+    """The helper for the next large page. A helper that has read a large page keeps
+    most of that memory (it stood at 700 MB after 30 pages), so each large page gets a
+    fresh one. The one after it starts now, while this page is read, so the next large
+    page does not wait for a start."""
+    global _HEAVY_NEXT
+    with _INIT_LOCK:
+        pool, _HEAVY_NEXT = _HEAVY_NEXT, None
+    if pool is None:
+        pool = _started_helper()
+    spare = _started_helper()
+    with _INIT_LOCK:
+        if _CLOSED or _HEAVY_NEXT is not None:
+            spare.shutdown(wait=False, cancel_futures=True)
+        else:
+            _HEAVY_NEXT = spare
+    return pool
+
+
+def _end_helper(pool: ProcessPoolExecutor, kill: bool) -> None:
+    """Let the helper process end (it does so as soon as it is idle). `kill`: it hangs
+    on a page, or may be broken, so do not wait for it."""
+    if kill:
+        for proc in list((getattr(pool, "_processes", None) or {}).values()):
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001 - already gone
+                pass
+    pool.shutdown(wait=False, cancel_futures=True)
+
+
+def in_helper(fn, html: str, *args, timeout: float):
+    """fn(html, *args) in a helper process; `fn` must be a top-level function.
+
+    Raises FuturesTimeout when the page takes longer than `timeout` (or a large page
+    waits longer than HEAVY_WAIT_S for its turn), BrokenProcessPool when the helper
+    died (the pool is then dropped, the next call starts a new one) and RuntimeError
+    when the pool is closed. Callers decide what a failure means."""
+    global _ACTIVE, _LAST_USED
+    with _USE_LOCK:
+        _ACTIVE += 1  # from here on the idle watch leaves the pools alone
+    try:
+        _watch_idle()
+        if len(html) < HEAVY_CHARS:
+            pool = _extract_pool()
+            try:
+                return pool.submit(fn, html, *args).result(timeout=timeout)
+            except BrokenProcessPool:
+                discard_extract_pool(pool)
+                raise
+        if _CLOSED:
+            raise RuntimeError("extraction is shut down")
+        if not _HEAVY_SLOT.acquire(timeout=HEAVY_WAIT_S):
+            raise FuturesTimeout()
+        try:
+            pool = _take_heavy_helper()
+            failed = True
+            try:
+                result = pool.submit(fn, html, *args).result(timeout=timeout)
+                failed = False
+                return result
+            finally:
+                # a page that hangs would otherwise keep its helper and its memory
+                _end_helper(pool, kill=failed)
+        finally:
+            _HEAVY_SLOT.release()
+    finally:
+        with _USE_LOCK:
+            _ACTIVE -= 1
+            _LAST_USED = time.monotonic()
+
+
+def close_idle_pools(idle_s: Optional[float] = None) -> bool:
+    """End the helper processes when nothing has been extracted for `idle_s` seconds
+    (default EXTRACT_IDLE_CLOSE_S). The next page starts new ones (about half a second,
+    once). True if it closed any."""
+    global _EXTRACT_POOL, _HEAVY_NEXT
+    limit = EXTRACT_IDLE_CLOSE_S if idle_s is None else idle_s
+    with _USE_LOCK:
+        if _ACTIVE or time.monotonic() - _LAST_USED < limit:
+            return False
+        with _INIT_LOCK:
+            pools = [p for p in (_EXTRACT_POOL, _HEAVY_NEXT) if p is not None]
+            _EXTRACT_POOL = _HEAVY_NEXT = None
+    for pool in pools:
+        pool.shutdown(wait=False)
+    return bool(pools)
+
+
+def _watch_idle() -> None:
+    global _IDLE_WATCH
+    if _IDLE_WATCH is not None or EXTRACT_IDLE_CLOSE_S <= 0:
+        return
+    with _INIT_LOCK:
+        if _IDLE_WATCH is not None:
+            return
+
+        def loop() -> None:
+            while not _CLOSED:
+                time.sleep(min(10.0, max(1.0, EXTRACT_IDLE_CLOSE_S / 4)))
+                try:
+                    close_idle_pools()
+                except Exception:  # noqa: BLE001 - never let the watch die
+                    pass
+
+        _IDLE_WATCH = threading.Thread(target=loop, name="extract-idle", daemon=True)
+        _IDLE_WATCH.start()
 
 
 _CLOSED = False
@@ -761,11 +923,12 @@ _CLOSED = False
 def shutdown() -> None:
     """Prozess-Pool beim Dienst-Ende sauber beenden. Danach extrahiert nichts mehr,
     damit Hintergrund-Downloads keinen neuen Pool starten."""
-    global _EXTRACT_POOL, _CLOSED
+    global _EXTRACT_POOL, _HEAVY_NEXT, _CLOSED
     with _INIT_LOCK:
         _CLOSED = True
-        pool, _EXTRACT_POOL = _EXTRACT_POOL, None
-    if pool is not None:
+        pools = [p for p in (_EXTRACT_POOL, _HEAVY_NEXT) if p is not None]
+        _EXTRACT_POOL = _HEAVY_NEXT = None
+    for pool in pools:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
@@ -788,14 +951,12 @@ def discard_extract_pool(pool: ProcessPoolExecutor) -> None:
 def _extract(html: str, url: str) -> Tuple[Optional[str], List[Dict[str, str]], Dict]:
     if _CLOSED:
         return None, [], {}
-    pool = _extract_pool()
     try:
-        return pool.submit(extract_page, html, url).result(timeout=10)
+        return in_helper(extract_page, html, url, timeout=10)
     except FuturesTimeout:
         return None, [], {}  # pathologische Seite: nicht noch einmal im Thread rechnen
     except BrokenProcessPool:
         log.warning("Extraktions-Pool kaputt, wird neu angelegt")
-        discard_extract_pool(pool)
         return extract_page(html, url)
     except RuntimeError:  # Pool nicht verfuegbar (z. B. beim Herunterfahren)
         return extract_page(html, url)
@@ -814,7 +975,7 @@ def doc_cache() -> PageCache:
                 settings = get_settings()
                 _DOCS = PageCache(
                     settings.page_cache_size, max(settings.page_cache_ttl_s, 600),
-                    max_bytes=settings.doc_cache_max_mb * 1_000_000,
+                    max_bytes=settings.doc_cache_max_mb * 1_000_000, packed=True,
                 )
     return _DOCS
 
