@@ -757,7 +757,7 @@ _HEAVY_NEXT: Optional[ProcessPoolExecutor] = None  # the helper waiting for the 
 # Memory (measured 29.12.2026, 16 GB Mac): a helper needs about 40 MB to start, up to
 # 375 MB while it reads a 4 MB page, and keeps about 200 MB of that for minutes. With 8
 # helpers all taking large pages the service stood at 2.4 GB. So: few helpers for normal
-# pages, one helper of its own for large pages (one at a time, a fresh one per page), and
+# pages, a fresh helper of its own for every large page (HEAVY_PARALLEL at a time), and
 # all of them end after a quiet spell, which hands their memory back at once.
 EXTRACT_WORKERS_DEFAULT = 2
 HEAVY_CHARS = 1_000_000  # pages from this size go to the helper for large pages
@@ -767,7 +767,10 @@ try:  # seconds without work after which the helpers end; 0 keeps them
     EXTRACT_IDLE_CLOSE_S = float(os.environ.get("EXTRACT_IDLE_CLOSE_S") or 120)
 except ValueError:
     EXTRACT_IDLE_CLOSE_S = 120.0
-_HEAVY_SLOT = threading.Semaphore(1)
+# Large pages read at the same time. Each needs about 370 MB while it is read (4 MB page).
+# With 1, twelve large pages at once took 6.6 s instead of 2.1 s; 2 was chosen 29.12.2026.
+HEAVY_PARALLEL = 2
+_HEAVY_SLOT = threading.Semaphore(HEAVY_PARALLEL)
 _USE_LOCK = threading.Lock()
 _ACTIVE = 0  # extractions running or about to be handed to a helper
 _LAST_USED = 0.0
