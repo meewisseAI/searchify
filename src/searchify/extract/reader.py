@@ -681,11 +681,11 @@ def _thin_code(content: str) -> str:
 
 
 def _rendered_document(html: str, url: str, fmt: str) -> Optional[Dict]:
-    """The document of a page the browser rendered. Read in a helper process, like a
-    page loaded without a browser, and cut to the same size: a rendered page has no
-    size limit of its own, and one of 13 MB, read inside the service process, took
-    1.1 GB there that the process then kept (measured 29.12.2026)."""
-    html = html[:READER_MAX_BYTES]
+    """The document of a page the browser rendered, read in a helper process like a
+    page loaded without a browser. Read inside the service process, one rendered page
+    of 13 MB took 1.1 GB there that the process then kept (measured 29.12.2026). The
+    page is not cut: a rendered page has no size limit, so the helper may need that
+    much for a moment; it ends after the page and the memory is back at once."""
     try:
         return extract_mod.in_helper(reader_document, html, url, fmt, timeout=15)
     except FuturesTimeout:

@@ -11,7 +11,7 @@ def _page(words: int) -> str:
     ) + "</article></body></html>"
 
 
-def test_a_rendered_page_is_read_in_a_helper_and_cut_like_a_loaded_page(monkeypatch):
+def test_a_rendered_page_is_read_in_a_helper_and_never_cut(monkeypatch):
     seen = []
 
     def in_helper(fn, html, *args, timeout):
@@ -19,10 +19,11 @@ def test_a_rendered_page_is_read_in_a_helper_and_cut_like_a_loaded_page(monkeypa
         return fn(html, *args)
 
     monkeypatch.setattr(htmltext, "in_helper", in_helper)
-    monkeypatch.setattr(reader, "READER_MAX_BYTES", 5000)
-    doc = reader._rendered_document(_page(500), "https://a.example/", "text")
-    assert seen == [(reader.reader_document, 5000)]
-    assert doc["content"]
+    monkeypatch.setattr(reader, "READER_MAX_BYTES", 5000)  # the limit for loaded pages does not apply
+    html = _page(500)
+    doc = reader._rendered_document(html, "https://a.example/", "text")
+    assert seen == [(reader.reader_document, len(html))]
+    assert "Paragraph 499 " in doc["content"]
 
 
 def test_a_large_page_gets_a_fresh_helper_and_a_normal_page_the_shared_ones(monkeypatch):
