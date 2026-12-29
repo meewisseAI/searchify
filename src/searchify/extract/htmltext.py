@@ -777,6 +777,27 @@ _LAST_USED = 0.0
 _IDLE_WATCH: Optional[threading.Thread] = None
 
 
+PARENT_CHECK_S = 2.0
+
+
+def _end_with_parent() -> None:
+    """Runs in every helper as it starts: the helper ends when the process that started
+    it is gone. Without this a helper outlives a parent that was killed or crashed (it
+    waits for work for ever): 58 of them, hours old, were found on 29.12.2026."""
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def watch() -> None:
+        parent.join()  # returns when the parent's end of the start pipe closes
+        # the pipe can close while the parent lives; then wait until it is really gone
+        while os.name == "posix" and os.getppid() == parent.pid:
+            time.sleep(PARENT_CHECK_S)
+        os._exit(0)
+
+    threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+
+
 def _new_pool(workers: int, pages_per_helper: Optional[int] = None) -> ProcessPoolExecutor:
     """With `pages_per_helper` each helper ends after that many pages and a new one
     takes its place, so what larger pages made it take is handed back. Python before
@@ -785,7 +806,7 @@ def _new_pool(workers: int, pages_per_helper: Optional[int] = None) -> ProcessPo
     options = {"max_tasks_per_child": pages_per_helper} \
         if pages_per_helper and sys.version_info >= (3, 12, 3) else {}  # earlier ones could hang on it
     return ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
-                               **options)
+                               initializer=_end_with_parent, **options)
 
 
 def _extract_pool() -> ProcessPoolExecutor:
