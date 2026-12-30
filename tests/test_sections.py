@@ -97,7 +97,7 @@ def test_the_extract_address_takes_find_and_changes_nothing_without_it(monkeypat
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
-    from searchify import service
+    from searchify import own_service as service
 
     doc = {"url": "https://a.example/", "title": "T", "content": _page()}
     monkeypatch.setattr(service, "read_pages_ex", lambda urls, fmt, **kw: ([doc], [], {}))

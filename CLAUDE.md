@@ -30,4 +30,7 @@ computer, as the page reader of the owner's search skill.
   their own files where possible. Offer him something only when the owner says so.
 - Test: `.venv/bin/python -m pytest -q`. Then read one real page through the search skill.
 - The service runs from this folder; a change is live after a restart. Ask the owner first.
+- The service is `src/searchify/own_service.py`: the four addresses the search skill uses, with
+  paid services, SearXNG and the disguised browser locked off (`tests/test_own_service.py`).
+  `src/searchify/service.py` is Sami's file and stays exactly his.
 - Decisions and open work are in the search skill: `docs/adr/` (0013 and 0022) and `tasks.json`.

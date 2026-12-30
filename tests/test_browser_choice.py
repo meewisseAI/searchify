@@ -57,7 +57,7 @@ def test_the_service_says_the_browser_is_missing(monkeypatch):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
-    from searchify import service
+    from searchify import own_service as service
 
     monkeypatch.setattr(service, "read_pages_ex", lambda *a, **k: ([], [{"url": "https://a.example/", "error": "x"}], {}))
     client = TestClient(service.app)
@@ -73,7 +73,7 @@ def test_health_starts_the_browser_only_when_asked(monkeypatch):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
-    from searchify import service
+    from searchify import own_service as service
 
     asked = []
     answer = {"starts": True}

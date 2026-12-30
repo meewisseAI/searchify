@@ -28,7 +28,7 @@ def test_document_carries_it_and_only_a_request_returns_it(monkeypatch):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
-    from searchify import service
+    from searchify import own_service as service
 
     client = TestClient(service.app)
     ask = {"urls": ["https://a.example/"]}

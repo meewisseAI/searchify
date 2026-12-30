@@ -6,7 +6,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from searchify import service
+from searchify import own_service as service
 from searchify.extract import capture as capture_mod
 from searchify.extract import render
 from searchify.extract.cards import cards

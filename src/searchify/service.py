@@ -14,8 +14,7 @@ from typing import List, Literal, Optional
 from fastapi import FastAPI, Response
 from pydantic import BaseModel, Field
 
-from .extract import read_pages_ex, render, sections
-from .extract.capture import capture
+from .extract import read_pages_ex
 from .passages import passages as best_passages
 from .reasons import code_for, extract_header, search_header, status_for
 from .search import SearchBackendError, search_report
@@ -49,18 +48,6 @@ class ExtractRequest(BaseModel):
     budget: Optional[Literal["low", "normal", "high"]] = None
     cloud_fallback: Optional[bool] = None
     structured: bool = False
-    full_text: bool = False
-    # Words looked for on the page: a page longer than max_chars comes back as the parts
-    # that hold one of them (extract/sections.py). Without `find` nothing changes.
-    find: Optional[List[str]] = Field(None, max_length=sections.MAX_WORDS)
-    max_chars: int = Field(sections.DEFAULT_MAX_CHARS, ge=1000, le=200_000)
-
-
-class CaptureRequest(BaseModel):
-    url: str
-    searches: List[str] = Field(default_factory=list, max_length=8)
-    country: str = Field("", max_length=2)
-    more: int = Field(5, ge=0, le=20)
 
 
 class PassagesRequest(SearchRequest):
@@ -72,17 +59,8 @@ class PassagesRequest(SearchRequest):
 
 
 @app.get("/health")
-def health(browser: bool = False) -> dict:
-    """Is the service up. With ``?browser=1`` the browser is really started, and
-    ``browser`` says ``ok``, ``off`` (switched off or not installed), ``missing``
-    (no browser found) or ``failed`` (found, does not start). Without it, ``browser``
-    appears only as ``missing``, after a start that found none."""
-    if browser:
-        started = render.browser_starts()
-        state = "off" if started is None else "ok" if started else \
-            "missing" if render.browser_missing() else "failed"
-        return {"status": "ok", "browser": state}
-    return {"status": "ok", **({"browser": "missing"} if render.browser_missing() else {})}
+def health() -> dict:
+    return {"status": "ok"}
 
 
 STATUS_HEADER = "X-Searchify-Status"  # fixed codes only, never exception text
@@ -119,18 +97,9 @@ def extract_endpoint(req: ExtractRequest, response: Response) -> dict:
     X-Searchify-Status repeats the reason counts. ``max_stage`` (plain, tls, browser,
     stealth), ``budget`` (low, normal, high) and ``cloud_fallback`` limit the load of
     this request; a trimmed page carries ``truncated: true``. The raw ``structured``
-    block comes only with ``structured: true``, the text of the whole page (menu and
-    footer included) as ``full_text`` only with ``full_text: true``.
-    ``status.browser: "missing"`` says that a page came back failed or thin while no
-    browser could be started. With ``find`` (words looked for) a page longer than
-    ``max_chars`` comes back as the parts that hold a word, gaps marked in the text,
-    with ``partial: true``; ``found`` says how often each word was met and outlines
-    the page. A page that fits comes back whole."""
+    block comes only with ``structured: true``."""
     limits = req.model_dump(include={"max_stage", "budget", "cloud_fallback"}, exclude_none=True)
-    docs, failed, thin = read_pages_ex(req.urls, req.fmt, structured=req.structured,
-                                       full_text=req.full_text, **limits)
-    if req.find:
-        docs = [sections.focus(d, req.find, req.max_chars) for d in docs]
+    docs, failed, thin = read_pages_ex(req.urls, req.fmt, structured=req.structured, **limits)
     body = {
         "results": docs,
         "failed": [
@@ -141,20 +110,11 @@ def extract_endpoint(req: ExtractRequest, response: Response) -> dict:
     }
     if failed or thin:
         status = status_for(len(docs), failed, thin.values())
-        if render.browser_missing():
-            status["browser"] = "missing"
         body["status"] = status
         header = extract_header(status["reasons"])
         if header:
             response.headers[STATUS_HEADER] = header
     return body
-
-
-@app.post("/capture")
-def capture_endpoint(req: CaptureRequest) -> dict:
-    """Open the page in the browser as a visitor, type each of ``searches`` into its search
-    field, and return the data it loaded (see extract/capture.py). ``error`` holds a fixed code."""
-    return capture(req.url, req.searches, req.country, req.more)
 
 
 @app.post("/passages")
